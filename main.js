@@ -1,4 +1,25 @@
 const { app, globalShortcut, BrowserWindow, dialog, ipcMain } = require("electron");
+const path = require("path");
+
+// Load .env file early, before any config modules are required
+// This ensures environment variables are available for remoteConfig and other modules
+try {
+  const dotenv = require("dotenv");
+  // Try project root first (development), then other locations
+  const envPaths = [
+    path.join(__dirname, ".env"),
+    path.join(process.resourcesPath || "", ".env"),
+  ];
+  for (const envPath of envPaths) {
+    const result = dotenv.config({ path: envPath });
+    if (!result.error) {
+      console.log("[main] Loaded .env from:", envPath);
+      break;
+    }
+  }
+} catch (e) {
+  // dotenv not available or failed, continue without it
+}
 
 // Enable native Wayland global shortcuts: https://github.com/electron/electron/pull/45171
 if (process.platform === "linux" && process.env.XDG_SESSION_TYPE === "wayland") {
@@ -50,6 +71,11 @@ const IPCHandlers = require("./src/helpers/ipcHandlers");
 const UpdateManager = require("./src/updater");
 const GlobeKeyManager = require("./src/helpers/globeKeyManager");
 const WindowsKeyManager = require("./src/helpers/windowsKeyManager");
+
+// Remote Linux paste services
+const { remoteConfig, validateConfig } = require("./src/config/remoteConfig");
+const { getLinuxPasteService } = require("./src/services/LinuxPasteService");
+const { getWindowFocusService } = require("./src/services/WindowFocusService");
 
 // Manager instances - initialized after app.whenReady()
 let debugLogger = null;
@@ -110,6 +136,31 @@ function initializeManagers() {
   updateManager = new UpdateManager();
   globeKeyManager = new GlobeKeyManager();
   windowsKeyManager = new WindowsKeyManager();
+
+  // Initialize remote paste services on Windows if enabled
+  if (process.platform === "win32" && remoteConfig.enabled) {
+    const configValidation = validateConfig();
+    if (configValidation.valid) {
+      clipboardManager.initRemoteServices();
+      debugLogger.debug("[Remote] Remote paste services initialized", {
+        host: remoteConfig.ssh.host,
+        user: remoteConfig.ssh.username,
+      });
+
+      // Pre-connect to the Linux machine (async, don't block startup)
+      getLinuxPasteService().connect().then(() => {
+        debugLogger.debug("[Remote] Pre-connected to Linux machine");
+      }).catch((err) => {
+        debugLogger.warn("[Remote] Pre-connection failed (will retry on first paste)", {
+          error: err.message,
+        });
+      });
+    } else {
+      debugLogger.warn("[Remote] Remote paste disabled due to config errors", {
+        errors: configValidation.errors,
+      });
+    }
+  }
 
   // Set up Globe key error handler on macOS
   if (process.platform === "darwin") {

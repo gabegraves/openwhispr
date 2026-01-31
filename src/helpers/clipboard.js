@@ -5,6 +5,11 @@ const path = require("path");
 const fs = require("fs");
 const debugLogger = require("./debugLogger");
 
+// Remote Linux paste imports
+const { getLinuxPasteService } = require("../services/LinuxPasteService");
+const { getWindowFocusService } = require("../services/WindowFocusService");
+const { remoteConfig } = require("../config/remoteConfig");
+
 // Cache TTL constants - these mirror CACHE_CONFIG.AVAILABILITY_CHECK_TTL in src/config/constants.ts
 const CACHE_TTL_MS = 30000;
 
@@ -54,6 +59,153 @@ class ClipboardManager {
     this.commandAvailabilityCache = new Map();
     this.nircmdPath = null;
     this.nircmdChecked = false;
+
+    // Remote paste services (lazy initialized)
+    this.linuxPasteService = null;
+    this.windowFocusService = null;
+    this.remoteEnabled = remoteConfig.enabled;
+  }
+
+  /**
+   * Initialize remote paste services if enabled
+   */
+  initRemoteServices() {
+    if (this.remoteEnabled && process.platform === "win32") {
+      this.linuxPasteService = getLinuxPasteService();
+      this.windowFocusService = getWindowFocusService();
+      this.safeLog("🌐 Remote paste services initialized");
+    }
+  }
+
+  /**
+   * Check if remote paste mode is active (AnyDesk focused + remote enabled)
+   * @returns {Promise<boolean>}
+   */
+  async shouldUseRemotePaste() {
+    this.safeLog("🔍 Checking remote paste conditions...");
+    this.safeLog(`   - remoteEnabled: ${this.remoteEnabled}`);
+    this.safeLog(`   - platform: ${process.platform}`);
+
+    debugLogger.debug("[Clipboard] Checking remote paste conditions", {
+      remoteEnabled: this.remoteEnabled,
+      platform: process.platform,
+    }, "remote-paste");
+
+    if (!this.remoteEnabled || process.platform !== "win32") {
+      this.safeLog("   → Remote paste disabled (not enabled or not Windows)");
+      debugLogger.debug("[Clipboard] Remote paste disabled", {
+        reason: !this.remoteEnabled ? "not enabled" : "not Windows",
+      }, "remote-paste");
+      return false;
+    }
+
+    if (!this.windowFocusService) {
+      this.initRemoteServices();
+    }
+
+    if (!this.windowFocusService) {
+      this.safeLog("   → Window focus service not available");
+      debugLogger.warn("[Clipboard] Window focus service not available", undefined, "remote-paste");
+      return false;
+    }
+
+    const windowInfo = await this.windowFocusService.getFocusedWindow();
+    this.safeLog(`   - Focused window: ${JSON.stringify(windowInfo)}`);
+    debugLogger.debug("[Clipboard] Focused window info", { windowInfo }, "remote-paste");
+
+    const isAnyDesk = await this.windowFocusService.isAnyDeskFocused();
+    this.safeLog(`   → AnyDesk focused: ${isAnyDesk}`);
+    debugLogger.debug("[Clipboard] AnyDesk focus result", { isAnyDesk }, "remote-paste");
+
+    return isAnyDesk;
+  }
+
+  /**
+   * Paste text to remote Linux machine via SSH
+   * @param {string} text - Text to paste
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  async pasteRemote(text) {
+    debugLogger.debug("[Clipboard] pasteRemote called", { textLength: text?.length || 0 }, "remote-paste");
+
+    if (!this.linuxPasteService) {
+      this.initRemoteServices();
+    }
+
+    if (!this.linuxPasteService) {
+      debugLogger.warn("[Clipboard] Linux paste service not available", undefined, "remote-paste");
+      return { success: false, error: "Remote paste service not available" };
+    }
+
+    const startTime = Date.now();
+    this.safeLog("🌐 Attempting remote paste to Linux...");
+    debugLogger.debug("[Clipboard] Attempting remote paste to Linux", { textLength: text.length }, "remote-paste");
+
+    try {
+      const result = await this.linuxPasteService.pasteToLinux(text);
+
+      if (result.success) {
+        this.safeLog(`✅ Remote paste successful (${result.elapsed}ms)`);
+        debugLogger.info("[Clipboard] Remote paste successful", {
+          textLength: text.length,
+          elapsed: result.elapsed,
+        }, "remote-paste");
+      } else {
+        this.safeLog(`❌ Remote paste failed: ${result.error}`);
+        debugLogger.error("[Clipboard] Remote paste failed", {
+          error: result.error,
+          textLength: text.length,
+        }, "remote-paste");
+      }
+
+      return result;
+    } catch (error) {
+      const elapsed = Date.now() - startTime;
+      this.safeLog(`❌ Remote paste error: ${error.message}`);
+      debugLogger.error("[Clipboard] Remote paste exception", {
+        error: error.message,
+        elapsed,
+      }, "remote-paste");
+      return { success: false, error: error.message };
+    }
+  }
+
+  /**
+   * Enable or disable remote paste mode
+   * @param {boolean} enabled
+   */
+  setRemoteEnabled(enabled) {
+    this.remoteEnabled = enabled;
+    if (enabled) {
+      this.initRemoteServices();
+    }
+    this.safeLog(`🌐 Remote paste mode: ${enabled ? "enabled" : "disabled"}`);
+  }
+
+  /**
+   * Get remote paste status
+   */
+  getRemoteStatus() {
+    return {
+      enabled: this.remoteEnabled,
+      linuxService: this.linuxPasteService?.getStatus() || null,
+      windowService: this.windowFocusService?.getStatus() || null,
+    };
+  }
+
+  /**
+   * Test remote connection
+   */
+  async testRemoteConnection() {
+    if (!this.linuxPasteService) {
+      this.initRemoteServices();
+    }
+
+    if (!this.linuxPasteService) {
+      return { success: false, error: "Remote paste service not available" };
+    }
+
+    return this.linuxPasteService.testConnection();
   }
 
   // Get path to nircmd.exe (Windows only)
@@ -104,9 +256,14 @@ class ClipboardManager {
     };
   }
 
-  // Safe logging method - only log in development
+  // Safe logging method - logs in development or when debug is enabled
   safeLog(...args) {
-    if (process.env.NODE_ENV === "development") {
+    const shouldLog =
+      process.env.NODE_ENV === "development" ||
+      process.env.OPENWHISPR_LOG_LEVEL === "debug" ||
+      remoteConfig.debug;
+
+    if (shouldLog) {
       try {
         console.log(...args);
       } catch (error) {
@@ -150,6 +307,37 @@ class ClipboardManager {
     let method = "unknown";
 
     try {
+      // Check if we should use remote paste (AnyDesk focused + remote enabled)
+      const useRemote = await this.shouldUseRemotePaste();
+      debugLogger.debug("[Clipboard] Paste routing decision", { useRemote, textLength: text.length }, "remote-paste");
+
+      if (useRemote) {
+        method = "remote-linux";
+        this.safeLog("🌐 AnyDesk detected - routing to remote Linux paste");
+        debugLogger.info("[Clipboard] Routing to remote Linux paste", { textLength: text.length }, "remote-paste");
+
+        const result = await this.pasteRemote(text);
+        if (result.success) {
+          this.safeLog("✅ Remote paste complete", {
+            method,
+            elapsedMs: Date.now() - startTime,
+            textLength: text.length,
+          });
+          debugLogger.info("[Clipboard] Remote paste complete", {
+            method,
+            elapsedMs: Date.now() - startTime,
+            textLength: text.length,
+          }, "remote-paste");
+          return;
+        } else {
+          // Remote paste failed, fall back to local paste
+          this.safeLog(`⚠️ Remote paste failed (${result.error}), falling back to local`);
+          debugLogger.warn("[Clipboard] Remote paste failed, falling back to local", {
+            error: result.error,
+          }, "remote-paste");
+        }
+      }
+
       // Save original clipboard content first
       const originalClipboard = clipboard.readText();
       this.safeLog(
