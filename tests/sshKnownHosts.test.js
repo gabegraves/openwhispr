@@ -15,16 +15,16 @@ test("bootstrapKnownHost stores valid host key lines", () => {
   const knownHostsPath = path.join(tempDir, "known_hosts");
 
   const fakeScan = () =>
-    "# comment\n10.0.0.140 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyBlob12345\n";
+    "# comment\n192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyBlob12345\n";
 
   bootstrapKnownHost({
     knownHostsPath,
-    host: "10.0.0.140",
+    host: "192.0.2.10",
     port: 22,
     scanner: fakeScan,
   });
 
-  const blobs = getKnownHostKeyBlobs(knownHostsPath, "10.0.0.140", 22);
+  const blobs = getKnownHostKeyBlobs(knownHostsPath, "192.0.2.10", 22);
   assert.equal(blobs.size, 1);
   assert.ok(blobs.has("AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyBlob12345"));
 });
@@ -36,7 +36,7 @@ test("bootstrapKnownHost rejects invalid scanner output", () => {
   assert.throws(() => {
     bootstrapKnownHost({
       knownHostsPath,
-      host: "10.0.0.140",
+      host: "192.0.2.10",
       port: 22,
       scanner: () => "this is not a valid host key line",
     });
@@ -52,7 +52,7 @@ test("verifyHostKeyBuffer validates matching key and rejects mismatches", () => 
 
   fs.writeFileSync(
     knownHostsPath,
-    `10.0.0.140 ssh-ed25519 ${blob}\n`,
+    `192.0.2.10 ssh-ed25519 ${blob}\n`,
     "utf8"
   );
 
@@ -60,11 +60,11 @@ test("verifyHostKeyBuffer validates matching key and rejects mismatches", () => 
   const bad = Buffer.from(badRaw);
 
   assert.equal(
-    verifyHostKeyBuffer(knownHostsPath, "10.0.0.140", 22, good),
+    verifyHostKeyBuffer(knownHostsPath, "192.0.2.10", 22, good),
     true
   );
   assert.equal(
-    verifyHostKeyBuffer(knownHostsPath, "10.0.0.140", 22, bad),
+    verifyHostKeyBuffer(knownHostsPath, "192.0.2.10", 22, bad),
     false
   );
 });
