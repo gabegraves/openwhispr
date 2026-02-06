@@ -6,8 +6,11 @@
  */
 
 const { Client } = require("ssh2");
+const os = require("os");
+const path = require("path");
 const debugLogger = require("../helpers/debugLogger");
 const { remoteConfig, getSshPrivateKey } = require("../config/remoteConfig");
+const { ensureKnownHost, verifyHostKeyBuffer } = require("./sshKnownHosts");
 
 class LinuxPasteService {
   constructor() {
@@ -28,11 +31,27 @@ class LinuxPasteService {
       throw new Error(`SSH private key not found: ${remoteConfig.ssh.privateKeyPath}`);
     }
 
+    const knownHostsPath =
+      process.env.OPENWISPR_REMOTE_KNOWN_HOSTS ||
+      path.join(os.homedir(), ".ssh", "known_hosts");
+    ensureKnownHost({
+      knownHostsPath,
+      host: remoteConfig.ssh.host,
+      port: remoteConfig.ssh.port,
+    });
+
     return {
       host: remoteConfig.ssh.host,
       port: remoteConfig.ssh.port,
       username: remoteConfig.ssh.username,
       privateKey: privateKey,
+      hostVerifier: (hostKeyBuffer) =>
+        verifyHostKeyBuffer(
+          knownHostsPath,
+          remoteConfig.ssh.host,
+          remoteConfig.ssh.port,
+          hostKeyBuffer
+        ),
       readyTimeout: remoteConfig.ssh.connectionTimeout,
       keepaliveInterval: remoteConfig.ssh.keepAliveInterval,
       keepaliveCountMax: 3,
@@ -64,6 +83,7 @@ class LinuxPasteService {
             readyTimeout: config.readyTimeout,
             keepaliveInterval: config.keepaliveInterval,
             keyPath: remoteConfig.ssh.privateKeyPath,
+            knownHostsPath,
             keyLoaded: !!config.privateKey,
             keyLength: config.privateKey ? config.privateKey.length : 0,
           };
