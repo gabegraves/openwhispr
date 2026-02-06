@@ -45,6 +45,7 @@ class LinuxPasteService {
       port: remoteConfig.ssh.port,
       username: remoteConfig.ssh.username,
       privateKey: privateKey,
+      knownHostsPath,
       hostVerifier: (hostKeyBuffer) =>
         verifyHostKeyBuffer(
           knownHostsPath,
@@ -83,7 +84,7 @@ class LinuxPasteService {
             readyTimeout: config.readyTimeout,
             keepaliveInterval: config.keepaliveInterval,
             keyPath: remoteConfig.ssh.privateKeyPath,
-            knownHostsPath,
+            knownHostsPath: config.knownHostsPath,
             keyLoaded: !!config.privateKey,
             keyLength: config.privateKey ? config.privateKey.length : 0,
           };
