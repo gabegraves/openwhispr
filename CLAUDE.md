@@ -52,6 +52,7 @@ OpenWhispr is an Electron-based desktop dictation application that uses whisper.
   - macOS: AppleScript-based paste with accessibility permission check
   - Windows: PowerShell SendKeys with nircmd.exe fallback
   - Linux: Multi-tool support (wtype, ydotool, xdotool) for X11/Wayland compatibility
+  - Remote Linux paste: Routes text to remote Linux machine via SSH when AnyDesk is focused
 - **database.js**: SQLite operations for transcription history
 - **debugLogger.js**: Debug logging system with file output
 - **devServerManager.js**: Vite dev server integration
@@ -70,7 +71,8 @@ OpenWhispr is an Electron-based desktop dictation application that uses whisper.
 - **ipcHandlers.js**: Centralized IPC handler registration
 - **windowsKeyManager.js**: Windows Push-to-Talk support with native key listener
   - Spawns native `windows-key-listener.exe` binary for low-level keyboard hooks
-  - Supports compound hotkeys (e.g., `Ctrl+Shift+F11`, `CommandOrControl+Space`)
+  - Supports compound hotkeys (e.g., `Ctrl+Shift+F11`, `CommandOrControl+Space`, `Control+Super`)
+  - Supports Windows key (Super/Win) as hotkey modifier or target
   - Emits `key-down` and `key-up` events for push-to-talk functionality
   - Graceful fallback if binary unavailable
 - **menuManager.js**: Application menu management
@@ -81,14 +83,59 @@ OpenWhispr is an Electron-based desktop dictation application that uses whisper.
 - **windowConfig.js**: Centralized window configuration
 - **windowManager.js**: Window creation and lifecycle management
 
+### Remote Paste Services (src/services/)
+
+- **LinuxPasteService.js**: SSH-based paste to remote Linux machines
+  - Connects via ssh2 library (pure JS SSH client)
+  - Sets X11 clipboard via xclip on remote machine
+  - Simulates Ctrl+V via xdotool on remote machine
+  - Auto-reconnect with configurable retry attempts
+  - Singleton pattern for connection reuse
+- **WindowFocusService.js**: Windows focus detection for AnyDesk routing
+  - Uses PowerShell to call GetForegroundWindow() Win32 API
+  - Detects if AnyDesk is the focused window (by process name or title)
+  - Cached results with 50ms TTL for performance
+  - Polling mode for real-time focus change detection
+
+### Configuration Files (src/config/)
+
+- **remoteConfig.js**: Remote Linux paste configuration
+  - SSH connection settings (host, port, user, private key path)
+  - Enable/disable remote paste mode via `OPENWISPR_REMOTE_ENABLED=true`
+  - Paste behavior settings (pre-paste delay, clear modifiers)
+  - Window detection settings (target processes, titles)
+  - Environment variable configuration support
+
 ### React Components (src/components/)
 
 - **App.jsx**: Main dictation interface with recording states
-- **ControlPanel.tsx**: Settings, history, model management UI
+- **ControlPanel.tsx**: Entry point for control panel, renders Dashboard
+- **Dashboard.tsx**: Wispr Flow-style dashboard with stats and grouped history
+  - Displays usage stats (streak, total words, average WPM)
+  - Shows transcription history grouped by day (TODAY, YESTERDAY, etc.)
+  - Integrates with sidebar navigation and settings modal
+- **DashboardSidebar.tsx**: Left navigation sidebar
+  - Dashboard, History, Settings, Help tabs
+  - Collapsible design with icon-only mode
+- **StatsHeader.tsx**: Statistics display component
+  - Streak counter (consecutive days with transcriptions)
+  - Total words count with K/M formatting
+  - Average WPM badge
+- **TranscriptionList.tsx**: Date-grouped transcription history
+  - Groups by day with sticky date headers
+  - Click to copy, hover to show delete button
+  - Empty state with quick start instructions
 - **OnboardingFlow.tsx**: 8-step first-time setup wizard
 - **SettingsPage.tsx**: Comprehensive settings interface
 - **WhisperModelPicker.tsx**: Model selection and download UI
 - **ui/**: Reusable UI components (buttons, cards, inputs, etc.)
+
+### React Stores (src/stores/)
+
+- **transcriptionStore.ts**: Real-time transcription list state
+- **statsStore.ts**: Dashboard statistics state
+  - Provides `useStats()` hook for reactive stats
+  - `initializeStats()` and `refreshStats()` for data loading
 
 ### React Hooks (src/hooks/)
 
@@ -196,6 +243,15 @@ CREATE TABLE transcriptions (
   error TEXT
 );
 ```
+
+**Dashboard Statistics Methods** (in `database.js`):
+- `getDashboardStats()`: Returns `{ totalWords, totalTranscriptions, averageWpm, streak }`
+  - Calculates word count (spaces + 1)
+  - Estimates WPM based on text length
+  - Calculates consecutive days streak
+- `getTranscriptionsGrouped(limit)`: Returns transcriptions with `day` field (YYYY-MM-DD)
+  - Groups by `DATE(created_at, 'localtime')`
+  - Orders by `created_at DESC`
 
 ### 5. Settings Storage
 

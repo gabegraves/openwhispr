@@ -3,6 +3,7 @@ import { API_ENDPOINTS, buildApiUrl, normalizeBaseUrl } from "../config/constant
 import logger from "../utils/logger";
 import { isBuiltInMicrophone } from "../utils/audioDeviceUtils";
 import { isSecureEndpoint } from "../utils/urlUtils";
+import MicrophoneSession from "./microphoneSession.mjs";
 
 const SHORT_CLIP_DURATION_SECONDS = 2.5;
 const REASONING_CACHE_TTL = 30000; // 30 seconds
@@ -35,6 +36,8 @@ class AudioManager {
     this.recordingStartTime = null;
     this.reasoningAvailabilityCache = { value: false, expiresAt: 0 };
     this.cachedReasoningPreference = null;
+    this.microphoneSession = null;
+    this.microphonePrewarmInFlight = null;
   }
 
   getCustomDictionaryPrompt() {
@@ -55,42 +58,65 @@ class AudioManager {
     this.onTranscriptionComplete = onTranscriptionComplete;
   }
 
-  async getAudioConstraints() {
+  getMicrophonePreferences() {
     const preferBuiltIn = localStorage.getItem("preferBuiltInMic") !== "false";
     const selectedDeviceId = localStorage.getItem("selectedMicDeviceId") || "";
 
-    if (preferBuiltIn) {
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const audioInputs = devices.filter((d) => d.kind === "audioinput");
-        const builtInMic = audioInputs.find((d) => isBuiltInMicrophone(d.label));
+    return { preferBuiltIn, selectedDeviceId };
+  }
 
-        if (builtInMic) {
-          logger.debug(
-            "Using built-in microphone",
-            { deviceId: builtInMic.deviceId, label: builtInMic.label },
-            "audio"
-          );
-          return { audio: { deviceId: { exact: builtInMic.deviceId } } };
-        }
-      } catch (error) {
-        logger.debug(
-          "Failed to enumerate devices for built-in mic detection",
-          { error: error.message },
-          "audio"
-        );
+  getMicrophoneSession() {
+    if (!this.microphoneSession) {
+      this.microphoneSession = new MicrophoneSession({
+        mediaDevices: navigator.mediaDevices,
+        isBuiltInMicrophone,
+        logger,
+      });
+    }
+    return this.microphoneSession;
+  }
+
+  async getMicrophonePermissionState() {
+    try {
+      const permissionsApi = navigator?.permissions;
+      if (!permissionsApi || typeof permissionsApi.query !== "function") {
+        return "unsupported";
       }
+
+      const result = await permissionsApi.query({ name: "microphone" });
+      return result?.state || "unsupported";
+    } catch {
+      return "unsupported";
+    }
+  }
+
+  async prewarmMicrophoneIfPermitted() {
+    if (this.isRecording || this.isProcessing) {
+      return { warmed: false, reason: "busy" };
     }
 
-    // Use selected device if specified and not preferring built-in
-    if (!preferBuiltIn && selectedDeviceId) {
-      logger.debug("Using selected microphone", { deviceId: selectedDeviceId }, "audio");
-      return { audio: { deviceId: { exact: selectedDeviceId } } };
+    if (this.microphonePrewarmInFlight) {
+      return this.microphonePrewarmInFlight;
     }
 
-    // Fall back to default device
-    logger.debug("Using default microphone", {}, "audio");
-    return { audio: true };
+    this.microphonePrewarmInFlight = (async () => {
+      const permissionState = await this.getMicrophonePermissionState();
+      if (permissionState !== "granted") {
+        logger.debug("Skipping microphone pre-warm", { permissionState }, "audio");
+        return { warmed: false, reason: `permission-${permissionState}` };
+      }
+
+      const { preferBuiltIn, selectedDeviceId } = this.getMicrophonePreferences();
+      await this.getMicrophoneSession().prewarm({ preferBuiltIn, selectedDeviceId });
+      logger.debug("Microphone pre-warmed", { permissionState }, "audio");
+      return { warmed: true, reason: "ok" };
+    })();
+
+    try {
+      return await this.microphonePrewarmInFlight;
+    } finally {
+      this.microphonePrewarmInFlight = null;
+    }
   }
 
   async startRecording() {
@@ -99,8 +125,11 @@ class AudioManager {
         return false;
       }
 
-      const constraints = await this.getAudioConstraints();
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const { preferBuiltIn, selectedDeviceId } = this.getMicrophonePreferences();
+      const stream = await this.getMicrophoneSession().getStream({
+        preferBuiltIn,
+        selectedDeviceId,
+      });
 
       // Log which microphone is actually being used
       const audioTrack = stream.getAudioTracks()[0];
@@ -131,6 +160,9 @@ class AudioManager {
         this.isRecording = false;
         this.isProcessing = true;
         this.onStateChange?.({ isRecording: false, isProcessing: true });
+        // Start idle-release countdown immediately after capture ends so
+        // processing time doesn't extend microphone hold duration.
+        this.microphoneSession?.scheduleRelease();
 
         const audioBlob = new Blob(this.audioChunks, { type: this.recordingMimeType });
 
@@ -151,8 +183,6 @@ class AudioManager {
         this.recordingStartTime = null;
         await this.processAudio(audioBlob, { durationSeconds });
 
-        // Clean up stream
-        stream.getTracks().forEach((track) => track.stop());
       };
 
       this.mediaRecorder.start();
@@ -203,13 +233,10 @@ class AudioManager {
         this.audioChunks = [];
         this.recordingStartTime = null;
         this.onStateChange?.({ isRecording: false, isProcessing: false });
+        this.microphoneSession?.scheduleRelease();
       };
 
       this.mediaRecorder.stop();
-
-      if (this.mediaRecorder.stream) {
-        this.mediaRecorder.stream.getTracks().forEach((track) => track.stop());
-      }
 
       return true;
     }
@@ -1425,6 +1452,8 @@ class AudioManager {
     if (this.mediaRecorder?.state === "recording") {
       this.stopRecording();
     }
+    this.microphoneSession?.release();
+    this.microphoneSession = null;
     this.onStateChange = null;
     this.onError = null;
     this.onTranscriptionComplete = null;

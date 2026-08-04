@@ -316,24 +316,18 @@ $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
       return false;
     }
 
-    const { processName, windowTitle } = windowInfo;
-    const { targetProcesses, targetTitles } = remoteConfig.detection;
+    const { processName } = windowInfo;
+    const { targetProcesses } = remoteConfig.detection;
+    const normalizeProcessName = (name) =>
+      String(name || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\.exe$/, "");
+    const foregroundProcess = normalizeProcessName(processName);
 
-    // Check process name
-    const processMatch = targetProcesses.some((target) =>
-      processName.toLowerCase().includes(target.toLowerCase().replace(".exe", ""))
+    return targetProcesses.some(
+      (target) => normalizeProcessName(target) === foregroundProcess
     );
-
-    if (processMatch) {
-      return true;
-    }
-
-    // Check window title
-    const titleMatch = targetTitles.some((target) =>
-      windowTitle.toLowerCase().includes(target.toLowerCase())
-    );
-
-    return titleMatch;
   }
 
   /**

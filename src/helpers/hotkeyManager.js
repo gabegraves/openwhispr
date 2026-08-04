@@ -13,7 +13,17 @@ const SUGGESTED_HOTKEYS = {
     "CommandOrControl+Shift+D",
     "Alt+Space",
     "CommandOrControl+`",
+    "Control+Super", // Windows: Ctrl+Win key (may be captured by native listener)
   ],
+};
+
+// Default hotkeys per platform
+// Note: Control+Super (Ctrl+Win) on Windows requires the native WindowsKeyManager
+// because Windows reserves the Super/Win key for system shortcuts
+const DEFAULT_HOTKEYS = {
+  darwin: "GLOBE", // macOS Globe key (via native GlobeKeyManager)
+  win32: "F11", // Windows: F11 works reliably with globalShortcut
+  linux: "`", // Linux: Backtick works on most DEs
 };
 
 class HotkeyManager {
@@ -260,7 +270,8 @@ class HotkeyManager {
         this.notifyHotkeyFailure(savedHotkey, result);
       }
 
-      const defaultHotkey = process.platform === "darwin" ? "GLOBE" : "`";
+      // Get platform-specific default hotkey
+      const defaultHotkey = DEFAULT_HOTKEYS[process.platform] || "`";
 
       if (defaultHotkey === "GLOBE") {
         this.currentHotkey = "GLOBE";
@@ -279,7 +290,10 @@ class HotkeyManager {
       debugLogger.log(
         `[HotkeyManager] Default hotkey "${defaultHotkey}" failed, trying fallbacks...`
       );
-      const fallbackHotkeys = ["F8", "F9", "CommandOrControl+Shift+Space"];
+      // Platform-specific fallback order
+      const fallbackHotkeys = process.platform === "win32"
+        ? ["F11", "F8", "F9", "CommandOrControl+Shift+Space"]
+        : ["F8", "F9", "CommandOrControl+Shift+Space"];
 
       for (const fallback of fallbackHotkeys) {
         const fallbackResult = this.setupShortcuts(fallback, callback);

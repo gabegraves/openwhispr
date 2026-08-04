@@ -23,12 +23,15 @@ static BOOL g_isKeyDown = FALSE;
 static BOOL g_requireCtrl = FALSE;
 static BOOL g_requireAlt = FALSE;
 static BOOL g_requireShift = FALSE;
+static BOOL g_requireWin = FALSE;  // Windows/Super key
 
 // Check if required modifiers are currently pressed
 BOOL AreModifiersPressed(void) {
     if (g_requireCtrl && !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) return FALSE;
     if (g_requireAlt && !(GetAsyncKeyState(VK_MENU) & 0x8000)) return FALSE;
     if (g_requireShift && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) return FALSE;
+    // Check for Windows key (either left or right)
+    if (g_requireWin && !((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000))) return FALSE;
     return TRUE;
 }
 
@@ -125,6 +128,9 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             if (g_requireShift && (kbd->vkCode == VK_SHIFT || kbd->vkCode == VK_LSHIFT || kbd->vkCode == VK_RSHIFT)) {
                 modifierReleased = TRUE;
             }
+            if (g_requireWin && (kbd->vkCode == VK_LWIN || kbd->vkCode == VK_RWIN)) {
+                modifierReleased = TRUE;
+            }
             if (modifierReleased) {
                 g_isKeyDown = FALSE;
                 printf("KEY_UP\n");
@@ -165,8 +171,9 @@ BOOL WINAPI ConsoleHandler(DWORD signal) {
     return TRUE;
 }
 
-// Parse a compound hotkey like "CommandOrControl+Shift+F11"
-// Sets g_requireCtrl, g_requireAlt, g_requireShift and returns the main key VK code
+// Parse a compound hotkey like "CommandOrControl+Shift+F11" or "Control+Super"
+// Sets g_requireCtrl, g_requireAlt, g_requireShift, g_requireWin and returns the main key VK code
+// Special case: If only modifiers are specified, the last modifier becomes the target key
 DWORD ParseCompoundHotkey(const char* hotkey) {
     char buffer[256];
     strncpy(buffer, hotkey, sizeof(buffer) - 1);
@@ -176,15 +183,22 @@ DWORD ParseCompoundHotkey(const char* hotkey) {
     g_requireCtrl = FALSE;
     g_requireAlt = FALSE;
     g_requireShift = FALSE;
+    g_requireWin = FALSE;
 
     DWORD mainKeyVk = 0;
     char* token = strtok(buffer, "+");
+
+    // Track the last token in case it's the target (for hotkeys like "Ctrl+Win")
+    char lastToken[64] = "";
 
     while (token != NULL) {
         // Trim leading/trailing spaces
         while (*token == ' ') token++;
         char* end = token + strlen(token) - 1;
         while (end > token && *end == ' ') *end-- = '\0';
+
+        strncpy(lastToken, token, sizeof(lastToken) - 1);
+        lastToken[sizeof(lastToken) - 1] = '\0';
 
         // Check for modifiers
         if (_stricmp(token, "CommandOrControl") == 0 ||
@@ -199,9 +213,13 @@ DWORD ParseCompoundHotkey(const char* hotkey) {
             g_requireShift = TRUE;
         } else if (_stricmp(token, "Super") == 0 ||
                    _stricmp(token, "Meta") == 0 ||
-                   _stricmp(token, "Command") == 0 ||
+                   _stricmp(token, "Win") == 0 ||
+                   _stricmp(token, "Windows") == 0) {
+            // Windows/Super key as a modifier
+            g_requireWin = TRUE;
+        } else if (_stricmp(token, "Command") == 0 ||
                    _stricmp(token, "Cmd") == 0) {
-            // Windows key - treat as Ctrl on Windows for compatibility
+            // On Windows, Cmd typically means Ctrl (for cross-platform compatibility)
             g_requireCtrl = TRUE;
         } else {
             // This should be the main key
@@ -209,6 +227,30 @@ DWORD ParseCompoundHotkey(const char* hotkey) {
         }
 
         token = strtok(NULL, "+");
+    }
+
+    // If no main key was found, check if the last token was a modifier that should be the target
+    // This handles hotkeys like "Ctrl+Win" where Win is both modifier context AND target
+    if (mainKeyVk == 0) {
+        if (_stricmp(lastToken, "Super") == 0 ||
+            _stricmp(lastToken, "Meta") == 0 ||
+            _stricmp(lastToken, "Win") == 0 ||
+            _stricmp(lastToken, "Windows") == 0) {
+            // The Windows key is the target - listen for VK_LWIN
+            mainKeyVk = VK_LWIN;
+            // Remove Win from required modifiers since it's the target
+            g_requireWin = FALSE;
+        } else if (_stricmp(lastToken, "Control") == 0 ||
+                   _stricmp(lastToken, "Ctrl") == 0) {
+            mainKeyVk = VK_CONTROL;
+            g_requireCtrl = FALSE;
+        } else if (_stricmp(lastToken, "Alt") == 0) {
+            mainKeyVk = VK_MENU;
+            g_requireAlt = FALSE;
+        } else if (_stricmp(lastToken, "Shift") == 0) {
+            mainKeyVk = VK_SHIFT;
+            g_requireShift = FALSE;
+        }
     }
 
     return mainKeyVk;
@@ -223,6 +265,8 @@ int main(int argc, char* argv[]) {
         fprintf(stderr, "  %s F13                      (extended function key F13-F24)\n", argv[0]);
         fprintf(stderr, "  %s CommandOrControl+F11     (with modifier)\n", argv[0]);
         fprintf(stderr, "  %s Ctrl+Shift+Space         (multiple modifiers)\n", argv[0]);
+        fprintf(stderr, "  %s Control+Super            (Ctrl+Win key)\n", argv[0]);
+        fprintf(stderr, "  %s Control+Win              (Ctrl+Win key alternate)\n", argv[0]);
         return 1;
     }
 
@@ -233,8 +277,8 @@ int main(int argc, char* argv[]) {
     }
 
     // Log what we're listening for
-    fprintf(stderr, "Listening for: %s (VK=0x%02X, Ctrl=%d, Alt=%d, Shift=%d)\n",
-            argv[1], g_targetVk, g_requireCtrl, g_requireAlt, g_requireShift);
+    fprintf(stderr, "Listening for: %s (VK=0x%02X, Ctrl=%d, Alt=%d, Shift=%d, Win=%d)\n",
+            argv[1], g_targetVk, g_requireCtrl, g_requireAlt, g_requireShift, g_requireWin);
 
     // Set up console handler for clean shutdown
     SetConsoleCtrlHandler(ConsoleHandler, TRUE);

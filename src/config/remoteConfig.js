@@ -32,16 +32,20 @@ function findDefaultSshKey() {
   return DEFAULT_SSH_KEY_PATHS[0]; // Default to id_rsa even if not found
 }
 
-/**
- * Remote configuration with defaults
- * These can be overridden via environment variables or settings UI
- */
-const remoteConfig = {
-  // Enable/disable remote paste mode
-  enabled: process.env.OPENWISPR_REMOTE_ENABLED === "true" || false,
+function getEnabled() {
+  return process.env.OPENWISPR_REMOTE_ENABLED === "true";
+}
 
-  // Linux SSH connection settings
-  ssh: {
+function getDebug() {
+  return (
+    process.env.OPENWISPR_DEBUG === "true" ||
+    process.env.OPENWHISPR_LOG_LEVEL === "debug" ||
+    process.env.NODE_ENV === "development"
+  );
+}
+
+function getSshConfig() {
+  return {
     host: process.env.OPENWISPR_REMOTE_HOST || "192.168.1.100",
     port: parseInt(process.env.OPENWISPR_REMOTE_PORT, 10) || 22,
     username: process.env.OPENWISPR_REMOTE_USER || os.userInfo().username,
@@ -51,33 +55,77 @@ const remoteConfig = {
     connectionTimeout: parseInt(process.env.OPENWISPR_REMOTE_TIMEOUT, 10) || 10000,
     // Keep-alive interval (0 to disable)
     keepAliveInterval: parseInt(process.env.OPENWISPR_REMOTE_KEEPALIVE, 10) || 5000,
-  },
+  };
+}
 
-  // Paste behavior settings
-  paste: {
+function getPasteConfig() {
+  return {
     // Delay before sending Ctrl+V after setting clipboard (ms)
     prePasteDelay: parseInt(process.env.OPENWISPR_PASTE_DELAY, 10) || 100,
     // Whether to use xdotool's --clearmodifiers flag
     clearModifiers: process.env.OPENWISPR_CLEAR_MODIFIERS !== "false",
     // DISPLAY environment variable for X11 (auto-detected by default)
     display: process.env.OPENWISPR_REMOTE_DISPLAY || ":0",
-  },
+  };
+}
 
-  // Window detection settings
-  detection: {
+function getDetectionConfig() {
+  return {
     // Process names to detect for remote paste routing
     targetProcesses: ["AnyDesk", "AnyDesk.exe"],
     // Window title substrings to match
     targetTitles: ["AnyDesk"],
     // Polling interval for focus detection (ms)
     pollInterval: parseInt(process.env.OPENWISPR_POLL_INTERVAL, 10) || 100,
-  },
+  };
+}
 
-  // Logging and debugging
-  debug:
-    process.env.OPENWISPR_DEBUG === "true" ||
-    process.env.OPENWHISPR_LOG_LEVEL === "debug" ||
-    process.env.NODE_ENV === "development",
+/**
+ * Build a fresh remote configuration snapshot from current environment variables.
+ */
+function buildRemoteConfig() {
+  return {
+    // Enable/disable remote paste mode
+    enabled: getEnabled(),
+
+    // Linux SSH connection settings
+    ssh: getSshConfig(),
+
+    // Paste behavior settings
+    paste: getPasteConfig(),
+
+    // Window detection settings
+    detection: getDetectionConfig(),
+
+    // Logging and debugging
+    debug: getDebug(),
+  };
+}
+
+function getRemoteConfig() {
+  return buildRemoteConfig();
+}
+
+/**
+ * Remote configuration proxy with dynamic getters.
+ * Values are resolved from the environment at access time.
+ */
+const remoteConfig = {
+  get enabled() {
+    return getEnabled();
+  },
+  get ssh() {
+    return getSshConfig();
+  },
+  get paste() {
+    return getPasteConfig();
+  },
+  get detection() {
+    return getDetectionConfig();
+  },
+  get debug() {
+    return getDebug();
+  },
 };
 
 /**
@@ -89,12 +137,13 @@ function loadConfigFromFile(configPath) {
   try {
     if (fs.existsSync(configPath)) {
       const fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      return mergeConfig(remoteConfig, fileConfig);
+      const baseConfig = getRemoteConfig();
+      return mergeConfig(baseConfig, fileConfig);
     }
   } catch (error) {
     console.warn(`Failed to load remote config from ${configPath}:`, error.message);
   }
-  return remoteConfig;
+  return getRemoteConfig();
 }
 
 /**
@@ -125,18 +174,19 @@ function mergeConfig(base, override) {
  */
 function validateConfig() {
   const errors = [];
+  const config = getRemoteConfig();
 
-  if (remoteConfig.enabled) {
-    if (!remoteConfig.ssh.host) {
+  if (config.enabled) {
+    if (!config.ssh.host) {
       errors.push("SSH host is required when remote mode is enabled");
     }
-    if (!remoteConfig.ssh.username) {
+    if (!config.ssh.username) {
       errors.push("SSH username is required when remote mode is enabled");
     }
-    if (!remoteConfig.ssh.privateKeyPath) {
+    if (!config.ssh.privateKeyPath) {
       errors.push("SSH private key path is required when remote mode is enabled");
-    } else if (!fs.existsSync(remoteConfig.ssh.privateKeyPath)) {
-      errors.push(`SSH private key not found: ${remoteConfig.ssh.privateKeyPath}`);
+    } else if (!fs.existsSync(config.ssh.privateKeyPath)) {
+      errors.push(`SSH private key not found: ${config.ssh.privateKeyPath}`);
     }
   }
 
@@ -152,7 +202,8 @@ function validateConfig() {
  */
 function getSshPrivateKey() {
   try {
-    const keyPath = remoteConfig.ssh.privateKeyPath;
+    const config = getRemoteConfig();
+    const keyPath = config.ssh.privateKeyPath;
     if (fs.existsSync(keyPath)) {
       return fs.readFileSync(keyPath, "utf8");
     }
@@ -164,6 +215,7 @@ function getSshPrivateKey() {
 
 module.exports = {
   remoteConfig,
+  getRemoteConfig,
   loadConfigFromFile,
   validateConfig,
   getSshPrivateKey,

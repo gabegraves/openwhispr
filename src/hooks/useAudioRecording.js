@@ -42,6 +42,10 @@ export const useAudioRecording = (toast, options = {}) => {
       },
     });
 
+    audioManagerRef.current.prewarmMicrophoneIfPermitted?.().catch(() => {
+      // Pre-warm is best-effort only.
+    });
+
     // Set up hotkey listener for tap-to-talk mode
     const handleToggle = () => {
       const currentState = audioManagerRef.current.getState();
